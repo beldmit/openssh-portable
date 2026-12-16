@@ -143,19 +143,26 @@ ssh_mldsa_serialize_private(const struct sshkey *key, struct sshbuf *b,
 	if ((params = mldsa_params_from_type(key->type)) == NULL)
 		return SSH_ERR_INTERNAL_ERROR;
 
-	/* Serialize public key */
-	if (EVP_PKEY_get_raw_public_key(key->pkey, NULL, &pklen) != 1)
-		return SSH_ERR_LIBCRYPTO_ERROR;
-	if (pklen != params->pk_sz)
-		return SSH_ERR_INVALID_FORMAT;
-	if ((pk = malloc(pklen)) == NULL)
-		return SSH_ERR_ALLOC_FAIL;
-	if (EVP_PKEY_get_raw_public_key(key->pkey, pk, &pklen) != 1) {
-		r = SSH_ERR_LIBCRYPTO_ERROR;
-		goto out;
+	/*
+	 * Serialize public key, except for certificates, where it is
+	 * already present in the certificate
+	 */
+	if (!sshkey_is_cert(key)) {
+		if (EVP_PKEY_get_raw_public_key(key->pkey, NULL,
+		    &pklen) != 1)
+			return SSH_ERR_LIBCRYPTO_ERROR;
+		if (pklen != params->pk_sz)
+			return SSH_ERR_INVALID_FORMAT;
+		if ((pk = malloc(pklen)) == NULL)
+			return SSH_ERR_ALLOC_FAIL;
+		if (EVP_PKEY_get_raw_public_key(key->pkey, pk,
+		    &pklen) != 1) {
+			r = SSH_ERR_LIBCRYPTO_ERROR;
+			goto out;
+		}
+		if ((r = sshbuf_put_string(b, pk, pklen)) != 0)
+			goto out;
 	}
-	if ((r = sshbuf_put_string(b, pk, pklen)) != 0)
-		goto out;
 
 	/* Extract and serialize 32-byte seed */
 	if (EVP_PKEY_get_octet_string_param(key->pkey,
@@ -190,9 +197,14 @@ ssh_mldsa_deserialize_private(const char *ktype, struct sshbuf *b,
 	if ((params = mldsa_params_from_type(key->type)) == NULL)
 		return SSH_ERR_INTERNAL_ERROR;
 
-	/* Deserialize public key first */
-	if ((r = ssh_mldsa_deserialize_public(NULL, b, key)) != 0)
-		return r;
+	/*
+	 * Deserialize public key first, except for certificates, where
+	 * it was already read from the certificate
+	 */
+	if (!sshkey_is_cert(key)) {
+		if ((r = ssh_mldsa_deserialize_public(NULL, b, key)) != 0)
+			return r;
+	}
 
 	/* Read 32-byte seed */
 	if ((r = sshbuf_get_string(b, &seed, &seedlen)) != 0)
@@ -220,7 +232,7 @@ ssh_mldsa_deserialize_private(const char *ktype, struct sshbuf *b,
 		goto out;
 	}
 
-	/* Verify public key matches the one deserialized earlier */
+	/* Verify public key matches the one from the key or certificate */
 	if (EVP_PKEY_get_raw_public_key(pkey, NULL, &pk_check_len) != 1 ||
 	    pk_check_len != params->pk_sz) {
 		r = SSH_ERR_LIBCRYPTO_ERROR;
